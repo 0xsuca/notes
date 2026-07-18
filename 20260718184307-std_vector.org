@@ -1,0 +1,128 @@
+:PROPERTIES:
+:ID:       7390ed63-653d-4129-8f4e-cef9b67bbe3c
+:END:
+#+TITLE: std::vector
+#+FILETAGS: :cpp: :STL:
+
+* 栈帧上的真相：三个裸指针的秘密
+#+begin_src c++
+template <typename T>
+class vector {
+    T* _M_start;          // 指向堆区动态数组的第一个元素（起始地址）
+    T* _M_finish;         // 指向堆区最后一个有效元素的下一个位置（即 size 的终点）
+    T* _M_end_of_storage; // 指向堆区申请的虚拟内存块的绝对终点（即 capacity 的终点）
+};
+#+end_src
+
+* 动态扩容策略与操作系统的动态分配
+** 扩容的底层步骤
+*** 申请新领地：分配器在堆区向 glibc 显式申请一块全新大小的内存 Chunk。
+*** 转场资产: 如果元素拥有 noexcept 移动构造函数，则通过指针移动把旧数据秒速转场到新内存；否则，老老实实进行深拷贝。
+*** 释放旧领地：调用 delete[] 释放原本的旧堆内存块。
+*** 指针重置：将栈上的三个指针 _M_start, _M_finish, _M_end_of_storage 刷新指向全新的虚拟内存地址。
+
+* 悬空灾难：迭代器失效（Iterator Invalidation）
+#+begin_src c++
+  std::vector<int> v = {1, 2, 3}; // 假设此时 capacity 也是 3
+  int* ptr = &v[0];               // ptr 指向堆区的旧物理地址
+  v.push_back(4);                 // 💥 触发扩容！旧堆内存被 free()，新堆内存开辟
+  std::cout << *ptr;              // 💀 灾难：使用野指针，访问已经被内核回收的非法虚拟内存（段错误）
+#+end_src
+
+_只要触发了扩容，旧内存块整体被销毁，之前保存的一切迭代器（Iterators）、裸指针（Raw Pointers）、引用（References）瞬间沦为指向荒芜之地的“幽灵指针”。_
+
+** 最佳实践一: 解决"边遍历,边修改"的防御手段: 死抓容器方法返回值
+#+begin_src c++
+  /**
+     在 C++ 中，vector.erase() 和 vector.insert() 并不是无脑抹除或插入，
+     它们在底层完成内存腾挪后，会返回一个全新的、绝对合法的迭代器，指向被删除元素的下一个位置（或新插入元素的位置）。
+  ,**/
+  for (auto it = v.begin(); it != v.end(); /* 注意这里不要盲目 ++it */ ) {
+      if (*it == target) {
+          // 像抓住救命稻草一样抓住返回值！用新地址覆盖失效的 it
+          it = v.erase(it);
+      } else {
+          ++it; // 只有没发生删除时，才安全地向后移动
+      }
+  }
+#+end_src
+
+
+** 最佳实践二: c++20提供的"统一容器擦除"
+#+begin_src c++
+  #include <vector>
+  #include <algorithm>
+
+  // 干净利落，底层由编译器高度优化，完全封装了迭代器腾转挪移的细节
+  // 物理上绝对不可能发生迭代器失效
+  std::erase_if(v, [](int x) { return x == target; });
+#+end_src
+
+** 最佳实践三：利用“预分配（Reserve）”拉长安全生命周期
+#+begin_src c++
+  /*
+    如果你无法避免保存某些长寿命的裸指针或迭代器，同时又必须高频写入数据，那就用 reserve() 提前锁定虚拟内存
+   */
+    std::vector<int> v;
+    v.reserve(1000); // 在堆上一次性划拨好 1000 个格子的空间
+
+    auto it = v.begin(); // 获取迭代器
+
+    // 在 vector 的 size 增长到 1000 之前，底层的堆物理地址绝对不会发生迁移！
+    // 这意味着在接下来 1000 次 push_back 内，你的旧迭代器 it 依然是安全的
+    v.push_back(42);
+    std::cout << *it; // ✅ 安全访问
+#+end_src
+
+** 最佳实践四：用 CSAPP 的“相对偏移（Index）”对抗“绝对地址变化”
+#+begin_src c++
+  // ❌ 危险：保存绝对地址
+  int* ptr = &v[5];
+  v.push_back(100); // 假设触发扩容，旧地址被 free()
+  // *ptr 崩了！
+
+  // ✅ 工业级安全：保存相对偏移
+  size_t idx = 5;
+  v.push_back(100); // 即使触发扩容，堆内存搬到了天涯海角
+  // 访问 v[idx] 时，底层汇编指令依然会用全新的 [新基地址 + 5 * sizeof(int)] 去寻址
+  std::cout << v[idx]; // 永远安全（只要 idx < v.size()）
+#+end_src
+
+*** 这是系统级开发中最硬核的思维转变。
+**** 迭代器/裸指针的本质：是虚拟内存空间中的绝对物理地址（例如 0x7fffffffe4a0）。一旦堆搬家，地址立刻作废。
+**** 索引（Index）的本质：是相对于基地址 _M_start 的逻辑偏移量（例如 v[5] 中的 5）。
+** 最佳实践五：工具链卡位——开启“迭代器调试模式”
+#+begin_src c++
+   # GCC / Clang 编译选项
+  g++ -D_GLIBCXX_DEBUG main.cpp -o main
+#+end_src
+*** 效果：一旦开启 -D_GLIBCXX_DEBUG，标准库会把普通的 std::vector 替换为带有安全校验的调试版本。一旦你的代码在运行期试图使用一个已经失效的迭代器，程序不会诡异地偷跑或者莫名其妙地乱改内存，而是会立刻弹窗或抛出清晰的断言错误（Assertion Failure）并打印调用栈，让你在开发阶段秒杀 Bug。
+
+
+* 工业级榨干性能的双子星：reserve 与 emplace_back
+
+** 战术一：用 reserve() 消灭扩容开销
+*** resize(n)：不仅申请内存，还会实打实地调用 n 次构造函数去初始化元素，既影响 size() 也影响 capacity()。
+*** reserve(n)：只开辟虚拟内存空间（只影响 capacity()，把 _M_end_of_storage 往后推），绝对不创建对象。
+工业铁律：如果你预先知道要装入多少数据（比如从文件读取 10000 行日志），务必在第一行写下 v.reserve(10000);。
+这能让原本多达十几次的“申请-拷贝-释放”系统级消耗，直接缩减为仅有一次的 malloc。
+** 战术二：用 emplace_back() 激活完美转发
+#+begin_src c++
+  v.push_back(Item(1, "test"));
+    // 过程：1. 在栈上构造一个临时右值 Item
+    //      2. 触发移动构造函数，把临时右值塞进 vector 堆内存中
+    //      3. 临时右值析构
+  v.emplace_back(1, "test");
+  // 过程：利用模板元编程的完美转发（Perfect Forwarding），
+  //      直接把参数 (1, "test") 传递给堆内存对应的格子，
+  //      在堆上就地构造（Placement New）对象！没有临时对象，没有多余的移动/拷贝开销。
+#+end_src
+
+
+* 臭名昭著的 =std::vector<bool>=
+
+** 标准委员会对其位图压缩, 导致:
+*** 无法取地址
+*** 多线程并发伪共享（False Sharing）
+如果两个线程同时修改同一个字节里的不同 bit 位, 这在硬件层面会引发极其严重的缓存行冲突和数据竞争，导致极其诡异的并发 Bug。
+_工业替代方案：如果需要操作位图，请使用 std::bitset；如果需要正常的容器行为，请使用 std::vector<char> 来代替 std::vector<bool>_

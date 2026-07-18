@@ -1,0 +1,37 @@
+:PROPERTIES:
+:ID:       363e4bd9-94c8-4311-bc77-e162bbd17600
+:END:
+#+TITLE: 默认生成的类函数语义
+#+FILETAGS: :cpp:
+
+
+#+begin_src c++
+struct Demo {
+    int id;                      // 1. 基础内置类型 (Trivial)
+    int* raw_ptr;                // 2. 裸指针 (Trivial Pointer)
+    std::string name;            // 3. 标准库容器 (Non-Trivial Class)
+    std::unique_ptr<int> smart;  // 4. 智能指针 (Move-only Class)
+};
+#+end_src
+* 默认的析构函数
+
+** 逆序调用成员析构：按照成员声明顺序的相反顺序（从下往上），依次对每个非静态成员变量调用它们的析构函数。
+*** smart 的析构：首先被调用。std::unique_ptr 的析构函数在底层执行 delete，释放它独占的堆内存。
+*** name 的析构：接着被调用。std::string 内部维护着动态字符数组，它的析构函数释放该数组占用的堆空间。
+*** raw_ptr 的析构：再接着。因为 raw_ptr 是裸指针，属于内置原生类型（Primitive Type），编译器的析构对于它是“无操作”（No-op），它所指向的堆内存不会被释放！（这就是裸指针内存泄漏的根源）。
+*** id 的析构：最后。普通整型，同样是 No-op，直接随栈帧销毁。
+** 调用基类析构：如果存在父类，最后会调用父类的析构函数。
+
+* 默认的复制语义
+** 逐成员复制（Member-wise Copy）
+*** 对于内置原生类型(id 与 raw_ptr)
+直接在寄存器或栈帧上执行值拷贝(Bitwise Copy). 因此指针类型会导致浅拷贝
+*** 对于类类型(name)
+编译器会调用该成员的拷贝构造函数/拷贝赋值运算符。因为 std::string 实现了深拷贝，它会在堆上申请一块新内存，并把字符内容复制过去。
+*** 对于独占资源类型（smart）
+因为 std::unique_ptr 显式将自己的拷贝构造函数声明为了 = delete，这会导致编译器直接拒绝为 Demo 生成默认的拷贝构造函数！ 一旦你尝试 Demo d2 = d1; *编译器会直接报错* 。
+
+* 默认的移动语义
+** 逐成员移动（Member-wise Move）,这是最容易发生系统级 Bug 的地方！
+*** 内置原生类型（包括裸指针）的移动,是没有“移动语义”这个概念的。
+对它们执行 std::move，编译器会直接退化为最朴素的 值拷贝（Bitwise Copy）。

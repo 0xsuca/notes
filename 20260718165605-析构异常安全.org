@@ -1,0 +1,54 @@
+:PROPERTIES:
+:ID:       7eb74fc6-d7ee-4275-b9da-36c263873a62
+:END:
+#+TITLE: 析构异常安全
+#+FILETAGS: :cpp:
+* 问题
+** 工业开发中，析构函数绝不允许抛出异常，会带来系统崩溃性灾难。
+** 灾难源头
+*** 栈回溯（Stack Unwinding）
+异常throws -> 控制流中断 -> 编译器生成的异常处理运行时介入 ->
+倒着遍历栈帧，每经过一个栈帧调用其析构函数销毁对象，回收内存资源
+
+*** 双重异常（Double Exception）
+栈回溯过程中，如果销毁对象时再次抛出异常，直接调用 =std::terminate()=, 程序暴毙。
+
+* 现代C++防御机制
+
+** C++11 以后的所有类析构函数隐式加上 =noexcept=  声明
+一旦异常发生，直接触发 =std::terminate()=
+-------
+
+* 工业级实践：析构函数遇到错误怎么办？
+
+** 方案一：强行吞掉异常，记录日志（吞毒模式）
+** 方案二：双阶段销毁（Two-Stage Destruction）
+#+begin_src c++
+  /*
+    既然在析构函数里抛异常会引发灾难，那我们就把可能出错的清理工作，从析构函数里剥离出来，提炼成一个显式的接口（如 close() 或 commit()），让用户在对象生命周期结束前手动调用。
+   */
+  class HardcoreFile {
+  private:
+      int fd;
+      bool is_closed;
+
+  public:
+      // 第一阶段：让用户手动调用，允许抛出异常，可以被业务逻辑 catch 住并处理
+      void close() {
+          if (is_closed) return;
+          if (::close(fd) == -1) {
+              throw std::runtime_error("Disk sync failed during close!");
+          }
+          is_closed = true;
+      }
+
+      // 第二阶段：安全的析构（保底兜底）
+      ~HardcoreFile() noexcept {
+          if (!is_closed) {
+              // 如果用户忘记调用 close()，析构函数进行兜底清理
+              // 此时即使失败，也只能默默吞掉，确保程序不崩溃
+              ::close(fd);
+          }
+      }
+  };
+#+end_src

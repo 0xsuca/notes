@@ -1,0 +1,37 @@
+:PROPERTIES:
+:ID:       4211b46b-6af1-4e69-ab88-ac35fa8cfea7
+:END:
+#+FILETAGS: :meta: :howto:
+#+TITLE: org-roam 知识库搭建 SOP
+
+* Step 1: 编辑 ~/.emacs.rc/org-mode-rc.el
+
+在 org-capture-templates 列表里加一段。复制下面模板，改三个值：
+
+| 位置         | 例子(C++)      | 例子(Kernel)    |
+|--------------|----------------|-----------------|
+| 快捷键前缀   | cc / cg / cs   | kc / kg / ks    |
+| FILETAGS     | :cpp:          | :kernel:        |
+| 文件名前缀   | cpp-           | kern-           |
+
+* Step 2: 创建索引入口
+
+- =C-c n f= -> 输入 "[主题名] Index" -> 回车
+- 在新页面里写分区目录，用 =[[roam:xxx]]= 链接尚未存在的笔记
+- 红链接即待办清单，点击即创建
+
+* Step 3: 日常
+
+| 按键     | 功能                 |
+|----------|----------------------|
+| C-c n f  | 查找/创建笔记        |
+| C-c n i  | 插入 [[roam:]] 链接  |
+| C-c n l  | 侧栏查看反向链接     |
+| C-c c [prefix] | 用模板快速捕获 |
+
+* 关键原则
+
+- 一个概念 = 一个节点
+- 自由链接，不要怕红链接（未创建的链接）
+- 索引页面是地图，概念节点是城市
+- 同一目录混用，ID 自动关联

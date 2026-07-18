@@ -1,0 +1,52 @@
+:PROPERTIES:
+:ID:       ce8a3248-269b-4222-a970-34b97d912ee9
+:END:
+#+TITLE: std::allocator
+#+FILETAGS: :cpp: :STL:
+* 核心哲学：内存分配与对象构造的“彻底解耦”
+** 越权的 =new= / =delete=
+*** =new T[100]=: 调用 malloc 分配堆内存 ➔ 无脑调用 100 次 T 的构造函数。
+*** =delete[] ptr=: 无脑调用 100 次 T 的析构函数 ➔ 调用 free 释放堆内存。
+*强行初始化对象/释放内存，造成cpu时钟周期浪费。*
+** =std::allocator<T>= 把内存分配（Allocation）与对象生命周期（Construction/Destruction）彻底剥离
+                    ┌───────► 1. allocate(n)  [只借领地，不建房子]
+    new/delete 拆解 ┤
+                    └───────► 2. construct()   [就地建房 (Placement New)]
+
+
+* 现代 C++ 架构巨变（C++20 后的脱胎换骨）
+
+** 现代 C++ 的架构提倡“专业的人做专业的事”：
+*** =std::allocator<T>= ：退化为一个极致纯粹的、无状态（Stateless）的虚拟内存搬运工，只保留 allocate 和 deallocate 两个核心接口。
+*** =std::allocator_traits<Alloc>= ：升级为中央最高指挥官。所有容器现在必须通过 std::allocator_traits 间接去操作分配器。
+#+begin_src c++
+  #include <memory>
+  #include <string>
+
+  void memory_core() {
+      std::allocator<std::string> alloc;
+      using traits = std::allocator_traits<decltype(alloc)>;
+
+      // 阶段一：分配原始物理外壳
+      // 计算字节大小：3 * sizeof(std::string)（在 64 位系统下，std::string 自身占 32 字节，故为 96 字节）。
+      // 内核只是修改当前进程页表（page table），开辟一段read/write地址空间，此时这块内存完全是未初始化的“随机物理垃圾”
+      std::string* p = traits::allocate(alloc, 3);
+
+      // 阶段二：填充生命灵性
+      // 等价于::new ((void*)p) std::string("Hello");
+      // 汇编层面的零拷贝：这行指令并没有在栈上创建临时串再复制过去，而是直接将指针 p 的虚拟地址作为 %rdi 寄存器（第一个参数）传给 std::string 的构造函数。
+      // 触发缺页中断（Page Fault）：当构造函数试图往 p 指向的地址写入字符数据时，CPU 硬件发现该虚拟地址在页表中还没有对应的物理内存页帧（Page Frame）。
+      // CPU 立刻挂起当前指令，触发缺页异常，内核登场，真正划拨一个物理内存页，与该虚拟地址建立映射。程序随即恢复，构造圆满完成。
+      traits::construct(alloc, p, "Hello");
+      traits::construct(alloc, p + 1, "CSAPP");
+
+      // 阶段三：抹除生命
+      // 仅仅是显式触发了 p->~basic_string() 析构函数，负责把 std::string 内部自己向堆申请的动态字符空间给 free 掉，但是 p 指向的这 96 字节外壳空间完好损。
+      traits::destroy(alloc, p + 1);
+      traits::destroy(alloc, p);
+
+      // 阶段四：领地归还内核
+      // 将这 96 字节标记为空闲，扔回 tcache 链表，彻底完成闭环。
+      traits::deallocate(alloc, p, 3);
+  }
+#+end_src
